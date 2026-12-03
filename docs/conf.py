@@ -14,7 +14,9 @@
 #
 from __future__ import annotations
 
+import inspect
 import os
+import pkgutil
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -190,9 +192,33 @@ def linkcode_resolve(domain: str, info: dict) -> str | None:
         return None
     if not info["module"]:
         return None
-    filename = info["module"].replace(".", "/")
 
-    if filename == "singer_sdk":
-        filename = "singer_sdk/__init__"
+    # A class that a package re-exports reports the package as its module, so find
+    # the file that defines the object.
+    owner_name, _, member = info["fullname"].rpartition(".")
+    owner = pkgutil.resolve_name(f"{info['module']}:{owner_name}")
+    value = getattr(owner, member, None)
 
-    return f"https://github.com/meltano/sdk/tree/main/{filename}.py"
+    # An attribute has no source of its own, so link to the class that holds it. Its
+    # value can be a class or a function defined elsewhere, so check the name.
+    value = inspect.unwrap(getattr(value, "fget", getattr(value, "func", value)))
+    target = value if getattr(value, "__name__", None) == member else owner
+
+    for obj in (target, owner):
+        try:
+            source_file = inspect.getsourcefile(obj)
+            lines, start = inspect.getsourcelines(obj)
+        except (TypeError, OSError):
+            continue
+        break
+    else:
+        return None
+
+    repo_root = Path(__file__).parent.parent
+    if not Path(source_file).is_relative_to(repo_root):
+        return None
+
+    path = Path(source_file).relative_to(repo_root).as_posix()
+    ref = os.environ.get("READTHEDOCS_GIT_COMMIT_HASH", "main")
+    end = start + len(lines) - 1
+    return f"https://github.com/meltano/sdk/blob/{ref}/{path}#L{start}-L{end}"
